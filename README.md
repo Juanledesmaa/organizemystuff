@@ -2,17 +2,22 @@
 
 Tinder-style desktop app (Electron) to decide which files to keep before formatting Windows. It goes from your heaviest file to the smallest.
 
-## Run
+## Get it (no install)
+
+1. Open the repo's **Releases** page and download `OrganizeMyStuff-x.y.z-portable.exe` from the latest release.
+2. Double-click it. No installer, no admin rights.
+3. If Windows shows *"Windows protected your PC"*, click **More info → Run anyway** (the app isn't code-signed).
+
+Tip: put the `.exe` on a USB stick or external drive. Your decisions are saved next to it in `OrganizeMyStuff-data`, so they survive the format.
+
+Every push to `main` builds a new release automatically (`.github/workflows/release.yml`).
+
+## Run from source
 
 ```bash
 npm install
-npm start
-```
-
-Build a portable `.exe` (run this on Windows):
-
-```bash
-npm run dist
+npm start      # run the app
+npm run dist   # build dist/OrganizeMyStuff-x.y.z-portable.exe
 ```
 
 ## How it works

@@ -2,7 +2,23 @@ const fs = require('fs');
 const path = require('path');
 const { app } = require('electron');
 
-const dir = () => app.getPath('userData');
+// Portable build: keep decisions next to the .exe (e.g. on a USB stick) when that folder is writable.
+function pickDir() {
+  const exeDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (exeDir) {
+    const d = path.join(exeDir, 'OrganizeMyStuff-data');
+    try {
+      fs.mkdirSync(d, { recursive: true });
+      fs.accessSync(d, fs.constants.W_OK);
+      return d;
+    } catch {
+      /* read-only location, fall back */
+    }
+  }
+  return app.getPath('userData');
+}
+let cached;
+const dir = () => (cached ??= pickDir());
 const statePath = () => path.join(dir(), 'state.json');
 const scanPath = () => path.join(dir(), 'scan.json');
 

@@ -7,13 +7,34 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win portable",
-    "dist:installer": "electron-builder --win nsis"
+    "dist": "electron-builder --win portable --x64"
   },
   "build": {
     "appId": "com.organizemystuff.app",
-    "files": ["src/**/*", "package.json"],
-    "win": { "target": ["portable"] }
+    "productName": "Organize My Stuff",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "OrganizeMyStuff-${version}-portable.exe"
+    }
   },
   "devDependencies": {
     "electron": "^45.8.2",
