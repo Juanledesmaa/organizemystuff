@@ -1,8 +1,9 @@
 import {
-  S, onChange, effective, matches, sorted, decideFiles, decideMany, basename,
+  S, onChange, effective, matches, sorted, decideFiles, basename,
   fmtBytes, fmtDate, fmtNum, esc, plural, CATEGORIES, CATEGORY_ICON, TAGS,
 } from '../state.js';
 import { confirmModal, toast } from '../ui.js';
+import { trashFiles, undoLast } from '../trash.js';
 
 const ROW = 46;
 const SIZE_OPTS = [[0, 'Any size'], [10 * 2 ** 20, '≥ 10 MB'], [100 * 2 ** 20, '≥ 100 MB'], [2 ** 30, '≥ 1 GB'], [5 * 2 ** 30, '≥ 5 GB']];
@@ -23,13 +24,13 @@ export function render(root, { go }) {
     root.innerHTML = `
       <div class="browse">
         <h1>Browse</h1>
-        <p class="sub">Filter, sort and decide in bulk. Tip: filter by “Safe to delete” or “Duplicate”, check the list, then apply to all.</p>
+        <p class="sub">Filter, sort and decide in bulk. 🗑 moves files to the Recycle Bin (you get a few seconds to undo).</p>
         <div class="toolbar">
           <input id="q" placeholder="Search name or path…" value="${esc(F.q)}" style="width:240px"/>
           <select id="category">${opt('all', 'All types', F.category)}${CATEGORIES.map((c) => opt(c, CATEGORY_ICON[c] + ' ' + c, F.category)).join('')}</select>
           <select id="tag">${opt('all', 'Any insight', F.tag)}${Object.entries(TAGS).map(([k, t]) => opt(k, t.label, F.tag)).join('')}</select>
           <select id="suggestion">${opt('all', 'Any suggestion', F.suggestion)}${opt('keep', 'Suggests keep', F.suggestion)}${opt('delete', 'Suggests delete', F.suggestion)}${opt('review', 'No suggestion', F.suggestion)}</select>
-          <select id="decision">${opt('all', 'Any decision', F.decision)}${opt('undecided', 'Undecided', F.decision)}${opt('keep', 'Keep', F.decision)}${opt('delete', 'Delete', F.decision)}${opt('skip', 'Skipped', F.decision)}</select>
+          <select id="decision">${opt('all', 'Any decision', F.decision)}${opt('undecided', 'Undecided', F.decision)}${opt('keep', 'Keep', F.decision)}${opt('skip', 'Later', F.decision)}</select>
           <select id="minSize">${SIZE_OPTS.map(([v, l]) => opt(v, l, F.minSize)).join('')}</select>
           ${F.folder ? `<button class="chip on" id="clearFolder">📁 ${esc(basename(F.folder))} ✕</button>` : ''}
         </div>
@@ -59,14 +60,14 @@ export function render(root, { go }) {
     const n = selected.size;
     root.querySelector('#bulk').innerHTML = n
       ? `<b>${fmtNum(n)} selected</b> <span class="muted">(${fmtBytes(selBytes)})</span>
-         <button class="btn sm keep" data-bulk="keep">Keep</button><button class="btn sm delete" data-bulk="delete">Delete</button>
-         <button class="btn sm" data-bulk="skip">Skip</button><button class="btn sm ghost" data-bulk="clear">Clear decision</button>
+         <button class="btn sm keep" data-bulk="keep">Keep</button><button class="btn sm delete" data-bulk="delete">🗑 Recycle Bin</button>
+         <button class="btn sm ghost" data-bulk="clear">Clear</button>
          <span class="grow"></span><button class="btn sm ghost" id="unselect">Unselect</button>`
       : `<b>${plural(list.length, 'file')}</b> <span class="muted">· ${fmtBytes(total)}</span><span class="grow"></span>
          <button class="btn sm" id="swipeThese" ${list.length ? '' : 'disabled'}>👆 Swipe these</button>
          <button class="btn sm" id="acceptSug" ${list.length ? '' : 'disabled'}>Accept suggestions</button>
          <button class="btn sm keep" data-all="keep" ${list.length ? '' : 'disabled'}>Keep all</button>
-         <button class="btn sm delete" data-all="delete" ${list.length ? '' : 'disabled'}>Delete all</button>`;
+         <button class="btn sm delete" data-all="delete" ${list.length ? '' : 'disabled'}>🗑 Recycle all</button>`;
   }
 
   function drawRows() {
@@ -93,7 +94,7 @@ export function render(root, { go }) {
         <span><b>${fmtBytes(f.size)}</b></span>
         <span class="muted small">${fmtDate(f.mtime)}</span>
         <span class="tags">${f.tags.map((t) => (TAGS[t] ? `<span class="tag ${TAGS[t].cls}">${TAGS[t].label}</span>` : '')).join('')}</span>
-        <span class="seg">${seg('keep', 'Keep')}${seg('delete', 'Delete')}${seg('skip', 'Skip')}</span>
+        <span class="seg">${seg('keep', 'Keep')}${seg('skip', 'Later')}${seg('delete', '🗑')}</span>
       </div>`;
     }
     body.insertAdjacentHTML('beforeend', html);
@@ -108,13 +109,30 @@ export function render(root, { go }) {
   async function applyAll(value) {
     const paths = list.map((f) => f.path);
     const bytes = list.reduce((s, f) => s + f.size, 0);
+    if (value === 'delete') return recycle(paths);
     const ok = await confirmModal({
-      title: `${value === 'keep' ? 'Keep' : 'Delete'} all ${plural(paths.length, 'file')}?`,
-      bodyHtml: `<p>Marks every file in the current filtered list (${fmtBytes(bytes)}). You can undo this on the Swipe screen or change files one by one.</p>`,
-      okText: value === 'keep' ? 'Keep all' : 'Mark all for deletion',
-      danger: value === 'delete',
+      title: `Keep all ${plural(paths.length, 'file')}?`,
+      bodyHtml: `<p>Marks every file in this list (${fmtBytes(bytes)}) as Keep.</p>`,
+      okText: 'Keep all',
     });
-    if (ok) decideFiles(paths, value, `${value === 'keep' ? '♥ Keep' : '✕ Delete'} ${plural(paths.length, 'file')} (bulk)`);
+    if (ok) decideFiles(paths, value, `♥ Keep ${plural(paths.length, 'file')}`);
+  }
+
+  async function recycle(paths) {
+    if (!paths.length) return false;
+    const files = paths.map((p) => S.byPath.get(p));
+    const important = files.filter((f) => f.tags.includes('critical') || f.suggestion === 'keep');
+    const ok = await confirmModal({
+      title: `Move ${plural(paths.length, 'file')} to the Recycle Bin?`,
+      bodyHtml: `<p>${fmtBytes(files.reduce((s, f) => s + f.size, 0))} will be moved to the Recycle Bin.</p>
+        ${important.length ? `<div class="warnbox">⚠️ ${plural(important.length, 'file')} look personal or important:<div class="errlist mono">${important.slice(0, 30).map((f) => esc(f.name)).join('<br>')}</div></div>` : ''}`,
+      okText: 'Move to Recycle Bin',
+      danger: true,
+    });
+    if (!ok) return false;
+    trashFiles(paths, `🗑 ${plural(paths.length, 'file')}`);
+    toast(`Moving ${plural(paths.length, 'file')} to the Recycle Bin`, { label: 'Undo', fn: () => undoLast() });
+    return true;
   }
 
   async function acceptSuggestions() {
@@ -124,14 +142,16 @@ export function render(root, { go }) {
     const ok = await confirmModal({
       title: 'Accept suggestions?',
       bodyHtml: `<p>For the ${plural(list.length, 'file')} in this list:</p>
-        <p>💚 <b>${fmtNum(k.length)}</b> → Keep (${sum(k)})<br>🗑️ <b>${fmtNum(d.length)}</b> → Delete (${sum(d)})<br>🤔 ${fmtNum(list.length - k.length - d.length)} stay undecided</p>
+        <p>💚 <b>${fmtNum(k.length)}</b> → Keep (${sum(k)})<br>🗑️ <b>${fmtNum(d.length)}</b> → Recycle Bin (${sum(d)})<br>🤔 ${fmtNum(list.length - k.length - d.length)} stay undecided</p>
         <p class="muted small">Suggestions are simple rules on file type and location. Skim the list first.</p>`,
       okText: 'Apply',
     });
     if (!ok) return;
-    const entries = [...k.map((f) => [f.path, 'keep']), ...d.map((f) => [f.path, 'delete'])];
-    decideMany(entries, `Accepted suggestions for ${plural(entries.length, 'file')}`);
-    toast(`Applied suggestions to ${plural(entries.length, 'file')}.`);
+    if (k.length) decideFiles(k.map((f) => f.path), 'keep', `♥ Keep ${plural(k.length, 'suggested file')}`);
+    if (d.length) {
+      trashFiles(d.map((f) => f.path), `🗑 ${plural(d.length, 'suggested file')}`);
+      toast(`Moving ${plural(d.length, 'file')} to the Recycle Bin`, { label: 'Undo', fn: () => undoLast() });
+    }
   }
 
   root.addEventListener('input', (e) => {
@@ -164,7 +184,10 @@ export function render(root, { go }) {
       const f = list[+row.dataset.i];
       const v = t.closest('[data-set]').dataset.set;
       const cur = S.decisions[f.path];
-      decideFiles([f.path], cur === v ? null : v, `${v} · ${f.name}`);
+      if (v === 'delete') {
+        trashFiles([f.path], `🗑 ${f.name}`);
+        toast(`Moving “${f.name}” to the Recycle Bin`, { label: 'Undo', fn: () => undoLast() });
+      } else decideFiles([f.path], cur === v ? null : v, `${v} · ${f.name}`);
       return;
     }
     if (row && t.matches('[data-check]')) {
@@ -199,6 +222,10 @@ export function render(root, { go }) {
     else if (b.dataset.bulk) {
       const v = b.dataset.bulk === 'clear' ? null : b.dataset.bulk;
       const paths = [...selected];
+      if (v === 'delete') {
+        recycle(paths).then((ok) => ok && (selected.clear(), refresh()));
+        return;
+      }
       decideFiles(paths, v, `${b.dataset.bulk} · ${fmtNum(paths.length)} selected files`);
       selected.clear();
       refresh();

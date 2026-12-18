@@ -18,7 +18,7 @@ export function render(root, { go }) {
     const last = S.scan;
     root.innerHTML = `
       <h1>Scan</h1>
-      <p class="sub">Pick drives or folders. Files are listed from heaviest to smallest so you can swipe through them. Nothing is changed on disk until you confirm in Review.</p>
+      <p class="sub">Pick drives or folders. Files are listed from heaviest to smallest so you can swipe through them. Swiping left moves a file to the Recycle Bin (you get 5 seconds to undo).</p>
 
       ${last ? `<div class="panel row">
         <div class="grow"><b>Last scan</b> <span class="muted">· ${ago(last.scannedAt)} (${fmtDate(last.scannedAt)})${last.cancelled ? ' · stopped early' : ''}</span><br>
@@ -42,10 +42,13 @@ export function render(root, { go }) {
         <p class="muted small" style="margin:10px 0 0">Smaller files still count toward folder sizes (Folders view). Keys and password databases are always listed. Recycle Bin and System Volume Information are always skipped.</p>
       </div>
 
-      <div class="row">
-        <button class="btn primary" id="start" ${S.roots.length && !scanning ? '' : 'disabled'}>${last ? 'Rescan' : 'Start scan'}</button>
-        ${last ? '<span class="muted small">Your decisions are kept across rescans.</span>' : ''}
+      <div class="row wrap">
+        ${last
+          ? `<button class="btn primary" id="start" data-fresh="1" ${S.roots.length && !scanning ? '' : 'disabled'} title="Clears your Keep / Later marks so every file shows up again">↻ Rescan & review everything again</button>
+             <button class="btn" id="start" data-fresh="0" ${S.roots.length && !scanning ? '' : 'disabled'} title="Files you already decided stay out of Swipe">↻ Rescan, keep my decisions</button>`
+          : `<button class="btn primary" id="start" ${S.roots.length && !scanning ? '' : 'disabled'}>Start scan</button>`}
       </div>
+      ${last ? '<p class="muted small">Files already moved to the Recycle Bin are not affected either way.</p>' : ''}
       <div id="progress"></div>`;
   }
 
@@ -72,7 +75,13 @@ export function render(root, { go }) {
     }
   }
 
-  async function start() {
+  async function start(fresh) {
+    if (fresh) {
+      S.decisions = {};
+      S.folderDecisions = {};
+      S.undo = [];
+    }
+    Object.assign(S.filter, { category: 'all', tag: 'all', folder: null, q: '', suggestion: 'all', minSize: 0, decision: 'undecided' });
     scanning = true;
     persist();
     draw();
@@ -98,7 +107,7 @@ export function render(root, { go }) {
     const t = e.target.closest('button');
     if (!t) return;
     if (t.id === 'continue') go('swipe');
-    else if (t.id === 'start') start();
+    else if (t.id === 'start') start(t.dataset.fresh === '1');
     else if (t.id === 'cancel') window.api.cancelScan();
     else if (t.id === 'addFolder') {
       const picked = await window.api.pickFolders();

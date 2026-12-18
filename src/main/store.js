@@ -37,7 +37,7 @@ function writeJson(p, data) {
   fs.renameSync(tmp, p); // atomic-ish replace so a crash never leaves a half-written file
 }
 
-const DEFAULT_STATE = { roots: [], minSize: 1024 * 1024, includeSystem: false, decisions: {}, folderDecisions: {} };
+const DEFAULT_STATE = { roots: [], minSize: 1024 * 1024, includeSystem: false, decisions: {}, folderDecisions: {}, trashed: { bytes: 0, count: 0, log: [] } };
 
 module.exports = {
   loadState: () => ({ ...DEFAULT_STATE, ...readJson(statePath(), {}) }),

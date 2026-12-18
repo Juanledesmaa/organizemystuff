@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Readable } = require('stream');
+const { spawn } = require('child_process');
 const store = require('./store');
 const { scan } = require('./scanner');
 const { findDuplicates, verifyGroup } = require('./duplicates');
@@ -171,7 +172,69 @@ function removeTrashed(paths) {
   current.files = current.files.filter((f) => !gone.has(f.path) && !ancestors(f.path).some((a) => gone.has(a)));
   for (const n of Object.values(current.folders)) n.children = n.children.filter((c) => current.folders[c]);
   knownPaths = new Set(current.files.map((f) => f.path));
-  store.saveScan(current);
+  scheduleScanSave();
+}
+
+let scanSaveTimer = null;
+function scheduleScanSave() {
+  clearTimeout(scanSaveTimer);
+  scanSaveTimer = setTimeout(() => {
+    scanSaveTimer = null;
+    if (current) store.saveScan(current);
+  }, 1500);
+}
+function flushScanSave() {
+  if (scanSaveTimer) {
+    clearTimeout(scanSaveTimer);
+    scanSaveTimer = null;
+    if (current) store.saveScan(current);
+  }
+}
+
+// ---------- Recycle Bin queue ----------
+// Deletes wait a few seconds so Undo can cancel them; after that they go to the Recycle Bin.
+const pendingTrash = new Map(); // path -> batch
+let batchSeq = 0;
+
+async function runTrash(paths) {
+  if (!paths.length) return;
+  const res = await trash({ items: paths }, allowedRoots(), () => {}, () => false);
+  removeTrashed(res.trashed);
+  send('trash:done', { trashed: res.trashed, failed: res.failed });
+}
+
+function queueTrash(paths, delay) {
+  const batch = { id: ++batchSeq, paths: new Set(), timer: null };
+  for (const p of paths) {
+    if (pendingTrash.has(p)) continue;
+    batch.paths.add(p);
+    pendingTrash.set(p, batch);
+  }
+  batch.timer = setTimeout(() => {
+    const list = [...batch.paths];
+    list.forEach((p) => pendingTrash.delete(p));
+    runTrash(list);
+  }, delay);
+}
+
+function cancelTrash(paths) {
+  const cancelled = [];
+  for (const p of paths) {
+    const b = pendingTrash.get(p);
+    if (!b) continue;
+    b.paths.delete(p);
+    pendingTrash.delete(p);
+    cancelled.push(p);
+    if (!b.paths.size) clearTimeout(b.timer);
+  }
+  return cancelled;
+}
+
+async function flushTrash() {
+  const list = [...pendingTrash.keys()];
+  for (const b of new Set(pendingTrash.values())) clearTimeout(b.timer);
+  pendingTrash.clear();
+  await runTrash(list);
 }
 
 function registerIpc() {
@@ -258,11 +321,11 @@ function registerIpc() {
     cancelFlag = false;
     return backup(plan, dest, (p) => send('exec:progress', { kind: 'backup', ...p }), () => cancelFlag);
   });
-  ipcMain.handle('exec:trash', async (_e, plan) => {
-    cancelFlag = false;
-    const res = await trash(plan, allowedRoots(), (p) => send('exec:progress', { kind: 'trash', ...p }), () => cancelFlag);
-    removeTrashed(res.trashed);
-    return { ...res, scan: current };
+  ipcMain.handle('trash:queue', (_e, { paths, delay }) => queueTrash(paths, Math.max(0, Math.min(delay ?? 5000, 30000))));
+  ipcMain.handle('trash:cancel', (_e, paths) => cancelTrash(paths));
+  ipcMain.handle('recycle:open', () => {
+    if (process.platform === 'win32') spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore' }).unref();
+    else shell.openPath(path.join(os.homedir(), '.local', 'share', 'Trash', 'files'));
   });
 }
 
@@ -270,6 +333,20 @@ app.whenReady().then(() => {
   registerMediaProtocol();
   registerIpc();
   createWindow();
+});
+
+// Make sure queued deletes still happen when the app is closed during the undo window.
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting || (!pendingTrash.size && !scanSaveTimer)) return;
+  e.preventDefault();
+  quitting = true;
+  flushTrash()
+    .catch(() => {})
+    .finally(() => {
+      flushScanSave();
+      app.quit();
+    });
 });
 
 app.on('window-all-closed', () => app.quit());

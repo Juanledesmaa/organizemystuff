@@ -138,6 +138,20 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 .empty { text-align: center; padding: 60px 20px; color: var(--muted); }
 .empty .big { font-size: 56px; }
 
+/* simplified swipe layout */
+.swipe2 { display: flex; flex-direction: column; align-items: center; height: 100%; }
+.topbar { display: flex; gap: 8px; align-items: center; align-self: stretch; margin-bottom: 14px; flex-wrap: wrap; }
+.topbar select { padding: 5px 8px; }
+.swipe2 .deck { width: min(560px, 100%); }
+.swipe2 .card-body .fname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swipe2 .fpath { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swipe2 .suggest { margin: 12px 0 8px; }
+details.more { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+details.more summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style: none; }
+details.more summary::before { content: '▸ '; }
+details.more[open] summary::before { content: '▾ '; }
+details.more select { max-width: 260px; font-size: 12px; padding: 3px 6px; }
+
 /* ---------- browse ---------- */
 .browse { display: flex; flex-direction: column; height: 100%; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
@@ -196,3 +210,6 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 .toast button { background: none; border: 0; color: var(--accent); font-weight: 600; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #2a2f3a; border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+details.panel > summary { cursor: pointer; list-style: none; }
+details.panel > summary::-webkit-details-marker { display: none; }
+.big-stat a { color: var(--muted); }

@@ -25,7 +25,10 @@ contextBridge.exposeInMainWorld('api', {
   reveal: invoke('file:reveal'),
   diskFree: invoke('disk:free'),
   backup: (plan, dest) => ipcRenderer.invoke('exec:backup', { plan, dest }),
-  trash: invoke('exec:trash'),
+  queueTrash: (paths, delay) => ipcRenderer.invoke('trash:queue', { paths, delay }),
+  cancelTrash: invoke('trash:cancel'),
+  openRecycleBin: invoke('recycle:open'),
+  onTrashDone: on('trash:done'),
   cancelExec: invoke('exec:cancel'),
   onExecProgress: on('exec:progress'),
 });

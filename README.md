@@ -22,13 +22,13 @@ npm run dist   # build dist/OrganizeMyStuff-x.y.z-portable.exe
 
 ## How it works
 
-1. **Scan**: pick drives or folders. Files ≥ the size threshold (1 MB by default) are listed, biggest first. Windows/Program Files are skipped unless you include them.
-2. **Swipe**: `→` keep · `←` delete · `↓` skip · `Z` undo · `Shift+←/→` decide the whole folder. You can also drag the card. Filter the deck by type, insight or folder.
-3. **Browse**: a filterable, sortable table with bulk actions ("Keep all", "Accept suggestions", …).
-4. **Folders**: shows where the space goes, lets you keep or delete whole folders, and has a "Don't forget" checklist (browser profiles, SSH keys, game saves, WSL, …).
-5. **Review**: copy everything you kept to a backup drive (same folder structure, can be resumed), move deleted items to the Recycle Bin, and export a CSV of every decision.
+1. **Scan**: pick drives or folders. Files ≥ the size threshold (1 MB by default) are listed, biggest first. Rescan any time, either keeping your decisions or starting fresh.
+2. **Swipe**: `←` Recycle Bin · `→` keep · `↓` later · `Z` undo. You can also drag the card. Swiping left moves the file to the Recycle Bin after 5 seconds, so Undo works within that time.
+3. **Browse**: a filterable, sortable table with bulk actions.
+4. **Folders**: shows where the space goes, lets you keep a whole folder or send it to the Recycle Bin, and has a "Don't forget" checklist.
+5. **Back up**: copies everything you kept to another drive (same folder structure, can be resumed) and exports a CSV.
 
-Nothing on disk changes until you confirm in Review, and deleted items go to the Recycle Bin. Decisions are saved automatically and survive a rescan.
+Deletes always go to the Recycle Bin. Nothing is permanently deleted. Decisions are saved automatically.
 
 ## Insights
 

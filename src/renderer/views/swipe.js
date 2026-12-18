@@ -1,8 +1,9 @@
 import {
-  S, onChange, effective, matches, decideFiles, decideFolder, undo, dupesOf, ancestors, basename, dirname,
-  fmtBytes, fmtDate, fmtNum, esc, mediaUrl, CATEGORIES, CATEGORY_ICON, TAGS,
+  S, onChange, effective, matches, decideFiles, decideFolder, dupesOf, ancestors, basename,
+  fmtBytes, fmtDate, fmtNum, esc, plural, mediaUrl, CATEGORIES, CATEGORY_ICON, TAGS,
 } from '../state.js';
-import { toast, modalOpen } from '../ui.js';
+import { modalOpen, confirmModal } from '../ui.js';
+import { trashFiles, trashFolder, undoLast } from '../trash.js';
 
 const WEB_IMG = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'ico', 'avif']);
 const WEB_VIDEO = new Set(['mp4', 'webm', 'm4v', 'mov', 'mkv', 'ogv']);
@@ -10,132 +11,108 @@ const WEB_AUDIO = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus']);
 const TEXTISH = new Set(['txt', 'md', 'csv', 'log', 'json', 'xml', 'yml', 'yaml', 'ini', 'cfg', 'conf', 'js', 'ts', 'py', 'cs', 'java', 'swift', 'go', 'rs', 'html', 'css', 'sql', 'sh', 'ps1', 'bat', 'env']);
 const ext = (n) => (n.includes('.') ? n.slice(n.lastIndexOf('.') + 1).toLowerCase() : '');
 
-const SUGGEST_LABEL = { keep: '💚 Likely worth keeping', delete: '🗑️ Likely safe to delete', review: '🤔 Your call' };
+const SUGGEST = { keep: ['keep', '💚 Probably keep'], delete: ['delete', '🗑️ Probably safe to delete'], review: ['review', '🤔 Your call'] };
 
 let includeSkipped = false;
 
 export function render(root, { go }) {
   let deck = [];
   let counts = {};
+  let skippedCount = 0;
   let selfChange = false;
   let busy = false;
 
   function rebuild() {
-    const base = S.scan.files.filter((f) => matches(f, S.filter, { ignoreDecision: true }));
-    deck = base.filter((f) => {
-      const d = effective(f.path).d;
-      return d === null || (includeSkipped && d === 'skip');
-    });
-    deck.sort((a, b) => b.size - a.size);
-    // counts per category for the chips (ignoring the category filter itself)
+    deck = [];
     counts = {};
+    skippedCount = 0;
     const f2 = { ...S.filter, category: 'all' };
     for (const f of S.scan.files) {
       if (!matches(f, f2, { ignoreDecision: true })) continue;
       const d = effective(f.path).d;
-      if (d === null || (includeSkipped && d === 'skip')) counts[f.category] = (counts[f.category] || 0) + 1;
+      if (d === 'skip') skippedCount++;
+      if (!(d === null || (includeSkipped && d === 'skip'))) continue;
+      counts[f.category] = (counts[f.category] || 0) + 1;
+      if (S.filter.category === 'all' || f.category === S.filter.category) deck.push(f);
     }
+    deck.sort((a, b) => b.size - a.size);
   }
 
   function layout() {
     const F = S.filter;
-    const allCount = Object.values(counts).reduce((a, b) => a + b, 0);
+    const all = Object.values(counts).reduce((a, b) => a + b, 0);
+    const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
+    const left = deck.reduce((s, f) => s + f.size, 0);
     root.innerHTML = `
-      <div class="swipe">
-        <div class="deck-area">
-          <div class="filterbar">
-            <button class="chip ${F.category === 'all' ? 'on' : ''}" data-cat="all">All ${fmtNum(allCount)}</button>
-            ${CATEGORIES.filter((c) => counts[c]).map((c) => `<button class="chip ${F.category === c ? 'on' : ''}" data-cat="${c}">${CATEGORY_ICON[c]} ${c} <span class="muted">${fmtNum(counts[c])}</span></button>`).join('')}
-          </div>
-          <div class="filterbar">
-            ${Object.entries(TAGS).map(([k, t]) => `<button class="chip ${F.tag === k ? 'on' : ''}" data-tag="${k}">${t.label}</button>`).join('')}
-            ${F.folder ? `<button class="chip on" data-clearfolder>📁 ${esc(basename(F.folder))} ✕</button>` : ''}
-            ${F.q ? `<button class="chip on" data-clearq>🔎 “${esc(F.q)}” ✕</button>` : ''}
-            ${F.suggestion !== 'all' ? `<button class="chip on" data-clearsug>Suggestion: ${F.suggestion} ✕</button>` : ''}
-          </div>
-          <div class="deck" id="deck"></div>
-          <div class="controls">
-            <button class="round small" id="undo" title="Undo (Z)">↶</button>
-            <button class="round del" id="del" title="Delete (←)">✕</button>
-            <button class="round small" id="skip" title="Skip for now (↓)">⤼</button>
-            <button class="round keep" id="keep" title="Keep (→)">♥</button>
-            <button class="round small" id="open" title="Open file (O)">⤢</button>
-          </div>
-          <div class="keys"><kbd>←</kbd> delete · <kbd>→</kbd> keep · <kbd>↓</kbd> skip · <kbd>Z</kbd> undo · <kbd>O</kbd> open · <kbd>E</kbd> show in folder · <kbd>Shift</kbd>+<kbd>←/→</kbd> whole folder</div>
+      <div class="swipe2">
+        <div class="topbar">
+          <select id="cat">${opt('all', `All types (${fmtNum(all)})`, F.category)}${CATEGORIES.filter((c) => counts[c]).map((c) => opt(c, `${CATEGORY_ICON[c]} ${c} (${fmtNum(counts[c])})`, F.category)).join('')}</select>
+          <select id="tag">${opt('all', 'Any insight', F.tag)}${Object.entries(TAGS).map(([k, t]) => opt(k, t.label, F.tag)).join('')}</select>
+          ${F.folder ? `<button class="chip on" data-clear="folder" title="${esc(F.folder)}">📁 ${esc(basename(F.folder))} ✕</button>` : ''}
+          ${F.q ? `<button class="chip on" data-clear="q">🔎 ${esc(F.q)} ✕</button>` : ''}
+          ${F.suggestion !== 'all' ? `<button class="chip on" data-clear="suggestion">${F.suggestion} ✕</button>` : ''}
+          <span class="grow"></span>
+          <span class="muted small"><b style="color:var(--text)">${fmtNum(deck.length)}</b> left · ${fmtBytes(left)}</span>
+          <button class="btn sm ghost" id="rescan" title="Scan again">↻ Rescan</button>
         </div>
-        <div class="side">
-          <div class="panel" id="deckinfo"></div>
-          <div class="panel"><h2>Recent</h2><div id="recent" class="small"></div></div>
-          <div class="panel small muted">
-            <label class="row"><input type="checkbox" id="incSkip" ${includeSkipped ? 'checked' : ''}/> Show skipped files again</label>
-            <p style="margin:10px 0 0">Nothing is deleted while swiping. You'll confirm everything in <a href="#" id="toReview" style="color:var(--accent)">Review</a>.</p>
-          </div>
+        <div class="deck" id="deck"></div>
+        <div class="controls">
+          <button class="round del" id="del" title="Move to Recycle Bin (←)">🗑</button>
+          <button class="round small" id="undo" title="Undo (Z)">↶</button>
+          <button class="round small" id="skip" title="Decide later (↓)">⤼</button>
+          <button class="round keep" id="keep" title="Keep (→)">♥</button>
         </div>
+        <div class="keys"><kbd>←</kbd> Recycle Bin &nbsp; <kbd>→</kbd> Keep &nbsp; <kbd>↓</kbd> Later &nbsp; <kbd>Z</kbd> Undo</div>
       </div>`;
     drawCards();
   }
 
-  function drawInfo() {
-    const left = deck.reduce((s, f) => s + f.size, 0);
-    const reviewed = S.scan.files.filter((f) => effective(f.path).d && effective(f.path).d !== 'skip').length;
-    const pct = S.scan.files.length ? (reviewed / S.scan.files.length) * 100 : 0;
-    root.querySelector('#deckinfo').innerHTML = `
-      <h2>This deck</h2>
-      <div><b style="font-size:20px">${fmtNum(deck.length)}</b> <span class="muted">files left · ${fmtBytes(left)}</span></div>
-      <div class="bar" style="margin:12px 0 6px"><i style="width:${pct.toFixed(1)}%"></i></div>
-      <div class="muted small">${fmtNum(reviewed)} of ${fmtNum(S.scan.files.length)} files decided overall</div>`;
-    const rec = S.undo.slice(-8).reverse();
-    root.querySelector('#recent').innerHTML = rec.length
-      ? rec.map((s) => `<div style="padding:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.label || '')}</div>`).join('')
-      : '<span class="muted">Nothing yet.</span>';
-  }
-
   function cardHtml(f, behind) {
     const dupes = dupesOf(f);
-    const tags = f.tags.map((t) => (TAGS[t] ? `<span class="tag ${TAGS[t].cls}">${TAGS[t].label}${t === 'duplicate' ? ` ×${dupes.length + 1}` : ''}</span>` : '')).join('');
-    let suggestion = f.suggestion;
+    const tags = f.tags.filter((t) => TAGS[t] && t !== 'duplicate').slice(0, 3)
+      .map((t) => `<span class="tag ${TAGS[t].cls}">${TAGS[t].label}</span>`).join('');
+    let [sCls, sLabel] = SUGGEST[f.suggestion];
     let reason = f.reason;
     const keptCopy = dupes.find((p) => effective(p).d === 'keep');
     if (keptCopy) {
-      suggestion = 'delete';
-      reason = 'Another copy is already marked Keep, so this one is redundant.';
+      [sCls, sLabel] = SUGGEST.delete;
+      reason = 'You already kept another copy of this file.';
     } else if (dupes.length && f.suggestion !== 'keep') {
-      reason = `Same content exists in ${dupes.length} other place${dupes.length > 1 ? 's' : ''}. Keeping one copy is enough.`;
-      suggestion = 'delete';
+      [sCls, sLabel] = SUGGEST.delete;
+      reason = `Same file exists in ${plural(dupes.length, 'other place')}.`;
     }
-    const parts = ancestors(f.path).reverse();
-    const crumbs = parts.map((p) => `<a data-folder="${esc(p)}" title="Swipe only this folder">${esc(basename(p))}</a>`).join(' › ');
-    const folderOpts = ancestors(f.path)
-      .slice(0, 6)
-      .map((p) => {
-        const size = S.scan.folders[p]?.size;
-        return `<option value="${esc(p)}">${esc(p)}${size ? ` (${fmtBytes(size)})` : ''}</option>`;
-      })
-      .join('');
+    const folderOpts = ancestors(f.path).slice(0, 6).map((p) => {
+      const size = S.scan.folders[p]?.size;
+      return `<option value="${esc(p)}">${esc(p)}${size ? ` (${fmtBytes(size)})` : ''}</option>`;
+    }).join('');
     return `
-      <div class="card ${behind ? 'behind' : ''}" data-path="${esc(f.path)}">
-        <div class="stamp keep">KEEP</div><div class="stamp delete">DELETE</div>
+      <div class="card ${behind ? 'behind' : ''}">
+        <div class="stamp keep">KEEP</div><div class="stamp delete">RECYCLE</div>
         <div class="preview">${behind ? `<div class="big-ico">${CATEGORY_ICON[f.category]}</div>` : '<div class="big-ico">…</div>'}</div>
         <div class="card-body">
-          <div class="row"><div class="size grow">${fmtBytes(f.size)}</div><span class="muted small">${CATEGORY_ICON[f.category]} ${f.category} · modified ${fmtDate(f.mtime)}</span></div>
-          <div class="fname select-text">${esc(f.name)}</div>
-          <div class="fpath">${crumbs}</div>
-          <div class="suggest ${suggestion}"><b>${SUGGEST_LABEL[suggestion]}</b> <span class="muted">· ${esc(reason)}</span></div>
-          <div>${tags}</div>
-          ${dupes.length ? `<div class="dupes"><div class="row"><b class="grow">Other copies</b><button class="btn sm" data-verify>Verify identical</button></div>
-            ${dupes.map((p) => {
-              const e = effective(p).d;
-              return `<div class="d"><span class="badge ${e || 'skip'}">${e || 'undecided'}</span><span class="grow mono">${esc(p)}</span><button class="btn ghost sm" data-reveal="${esc(p)}">Show</button></div>`;
-            }).join('')}<div class="muted" data-verifyres></div></div>` : ''}
-          <div class="card-actions">
-            <button class="btn sm" data-reveal="${esc(f.path)}">📂 Show in folder</button>
-            <button class="btn sm" data-open>⤢ Open</button>
-          </div>
-          <div class="card-actions">
-            <select data-folderpick style="max-width:330px;font-size:12px;padding:3px 6px">${folderOpts}</select>
-            <button class="btn sm keep" data-foldkeep>Keep folder</button>
-            <button class="btn sm delete" data-folddel>Delete folder</button>
-          </div>
+          <div class="size">${fmtBytes(f.size)}</div>
+          <div class="fname select-text" title="${esc(f.name)}">${esc(f.name)}</div>
+          <div class="fpath" title="${esc(f.dir)}"><a data-folder="${esc(f.dir)}" title="Only show files from this folder">${esc(f.dir)}</a> · ${fmtDate(f.mtime)}</div>
+          <div class="suggest ${sCls}"><b>${sLabel}</b> <span class="muted">${esc(reason)}</span></div>
+          ${tags}${dupes.length ? `<span class="tag warn">Duplicate ×${dupes.length + 1}</span>` : ''}
+          <details class="more">
+            <summary>More</summary>
+            <div class="card-actions">
+              <button class="btn sm" data-open>⤢ Open file</button>
+              <button class="btn sm" data-reveal="${esc(f.path)}">📂 Show in folder</button>
+            </div>
+            ${dupes.length ? `<div class="dupes"><div class="row"><b class="grow">Other copies</b><button class="btn sm" data-verify>Check identical</button></div>
+              ${dupes.map((p) => {
+                const e = effective(p).d;
+                return `<div class="d"><span class="badge ${e || 'skip'}">${e || '—'}</span><span class="grow mono">${esc(p)}</span><button class="btn ghost sm" data-reveal="${esc(p)}">📂</button></div>`;
+              }).join('')}<div class="muted" data-verifyres></div></div>` : ''}
+            <div class="card-actions">
+              <span class="muted small">Whole folder:</span>
+              <select data-folderpick>${folderOpts}</select>
+              <button class="btn sm keep" data-foldkeep>Keep all</button>
+              <button class="btn sm delete" data-folddel>🗑 Recycle all</button>
+            </div>
+          </details>
         </div>
       </div>`;
   }
@@ -162,19 +139,21 @@ export function render(root, { go }) {
       if (!still()) return;
       if (txt != null) box.innerHTML = `<pre>${esc(txt)}</pre>`;
       else showThumb();
-    } else {
-      showThumb();
-    }
+    } else showThumb();
   }
 
   function drawCards() {
     const el = root.querySelector('#deck');
-    drawInfo();
     if (!deck.length) {
-      const anyFilter = S.filter.category !== 'all' || S.filter.tag !== 'all' || S.filter.folder || S.filter.q || S.filter.suggestion !== 'all';
-      el.innerHTML = `<div class="empty"><div class="big">🎉</div><h2>Nothing left in this deck</h2>
-        <p>${anyFilter ? 'Clear the filters to see the rest.' : 'Every listed file has a decision.'}</p>
-        <div class="row" style="justify-content:center">${anyFilter ? '<button class="btn" data-clearall>Clear filters</button>' : ''}<button class="btn primary" data-goreview>Go to Review</button></div></div>`;
+      const F = S.filter;
+      const anyFilter = F.category !== 'all' || F.tag !== 'all' || F.folder || F.q || F.suggestion !== 'all';
+      el.innerHTML = `<div class="empty"><div class="big">🎉</div><h2>All done here</h2>
+        <p>${anyFilter ? 'Nothing left with these filters.' : 'Every file has a decision.'}</p>
+        <div class="row" style="justify-content:center;flex-wrap:wrap">
+          ${anyFilter ? '<button class="btn" data-clearall>Clear filters</button>' : ''}
+          ${skippedCount && !includeSkipped ? `<button class="btn" data-showskipped>Review ${plural(skippedCount, 'skipped file')}</button>` : ''}
+          <button class="btn" id="rescan2">↻ Rescan</button>
+          <button class="btn primary" data-goreview>Back up kept files →</button></div></div>`;
       return;
     }
     el.innerHTML = (deck[1] ? cardHtml(deck[1], true) : '') + cardHtml(deck[0], false);
@@ -184,14 +163,11 @@ export function render(root, { go }) {
   }
 
   function attachDrag(card) {
-    let sx = 0;
-    let sy = 0;
-    let dx = 0;
-    let dragging = false;
+    let sx = 0, sy = 0, dx = 0, dragging = false;
     const stampK = card.querySelector('.stamp.keep');
     const stampD = card.querySelector('.stamp.delete');
     card.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button, select, a, video, audio, .dupes, .fname')) return;
+      if (e.target.closest('button, select, a, video, audio, details, .fname')) return;
       dragging = true;
       sx = e.clientX;
       sy = e.clientY;
@@ -201,8 +177,7 @@ export function render(root, { go }) {
     card.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       dx = e.clientX - sx;
-      const dy = e.clientY - sy;
-      card.style.transform = `translate(${dx}px, ${dy * 0.3}px) rotate(${dx / 22}deg)`;
+      card.style.transform = `translate(${dx}px, ${(e.clientY - sy) * 0.3}px) rotate(${dx / 22}deg)`;
       stampK.style.opacity = Math.max(0, Math.min(1, dx / 120));
       stampD.style.opacity = Math.max(0, Math.min(1, -dx / 120));
     });
@@ -224,9 +199,20 @@ export function render(root, { go }) {
     card.addEventListener('pointercancel', end);
   }
 
-  function decide(value) {
+  async function decide(value) {
     if (busy || !deck.length) return;
     const f = deck[0];
+    if (value === 'delete' && f.tags.includes('critical')) {
+      busy = true;
+      const ok = await confirmModal({
+        title: 'This looks important',
+        bodyHtml: `<p><b>${esc(f.name)}</b> looks like a key, certificate or password database. Move it to the Recycle Bin anyway?</p>`,
+        okText: 'Move to Recycle Bin',
+        danger: true,
+      });
+      busy = false;
+      if (!ok) return;
+    }
     const card = root.querySelector('.card:not(.behind)');
     busy = true;
     const dir = value === 'keep' ? 1 : value === 'delete' ? -1 : 0;
@@ -239,21 +225,19 @@ export function render(root, { go }) {
     }
     setTimeout(() => {
       selfChange = true;
-      const verb = value === 'keep' ? '♥ Keep' : value === 'delete' ? '✕ Delete' : '⤼ Skip';
-      decideFiles([f.path], value, `${verb} · ${f.name}`);
+      if (value === 'delete') trashFiles([f.path], `🗑 ${f.name}`);
+      else decideFiles([f.path], value, `${value === 'keep' ? '♥' : '⤼'} ${f.name}`);
       selfChange = false;
       deck.shift();
       busy = false;
+      refreshCount();
       drawCards();
     }, card ? 220 : 0);
   }
 
-  function folderDecision(value, folder) {
-    const f = deck[0];
-    if (!f) return;
-    folder = folder || root.querySelector('[data-folderpick]')?.value || f.dir;
-    decideFolder(folder, value, `${value === 'keep' ? '♥ Keep' : '✕ Delete'} folder · ${basename(folder)}`);
-    toast(`${value === 'keep' ? 'Keeping' : 'Deleting'} everything in “${basename(folder)}”`, { label: 'Undo', fn: () => undo() });
+  function refreshCount() {
+    const el = root.querySelector('.topbar .muted.small');
+    if (el) el.innerHTML = `<b style="color:var(--text)">${fmtNum(deck.length)}</b> left · ${fmtBytes(deck.reduce((s, f) => s + f.size, 0))}`;
   }
 
   function setFilter(patch) {
@@ -262,58 +246,52 @@ export function render(root, { go }) {
     layout();
   }
 
+  root.addEventListener('change', (e) => {
+    if (e.target.id === 'cat') setFilter({ category: e.target.value });
+    if (e.target.id === 'tag') setFilter({ tag: e.target.value });
+  });
+
   root.addEventListener('click', async (e) => {
     const t = e.target.closest('button, a');
     if (!t) return;
     const f = deck[0];
-    if (t.dataset.cat) setFilter({ category: t.dataset.cat });
-    else if (t.dataset.tag) setFilter({ tag: S.filter.tag === t.dataset.tag ? 'all' : t.dataset.tag });
-    else if (t.hasAttribute('data-clearfolder')) setFilter({ folder: null });
-    else if (t.hasAttribute('data-clearq')) setFilter({ q: '' });
-    else if (t.hasAttribute('data-clearsug')) setFilter({ suggestion: 'all' });
-    else if (t.hasAttribute('data-clearall')) setFilter({ category: 'all', tag: 'all', folder: null, q: '', suggestion: 'all', minSize: 0 });
-    else if (t.hasAttribute('data-goreview') || t.id === 'toReview') {
-      e.preventDefault();
-      go('review');
-    } else if (t.dataset.folder) setFilter({ folder: t.dataset.folder });
+    const d = t.dataset;
+    if (d.clear) setFilter({ [d.clear]: d.clear === 'suggestion' ? 'all' : d.clear === 'q' ? '' : null });
+    else if ('clearall' in d) setFilter({ category: 'all', tag: 'all', folder: null, q: '', suggestion: 'all', minSize: 0 });
+    else if ('showskipped' in d) {
+      includeSkipped = true;
+      rebuild();
+      layout();
+    } else if ('goreview' in d) go('review');
+    else if (t.id === 'rescan' || t.id === 'rescan2') go('scan');
+    else if (d.folder) setFilter({ folder: d.folder });
     else if (t.id === 'keep') decide('keep');
     else if (t.id === 'del') decide('delete');
     else if (t.id === 'skip') decide('skip');
-    else if (t.id === 'undo') doUndo();
-    else if (t.id === 'open' || t.hasAttribute('data-open')) f && window.api.open(f.path);
-    else if (t.dataset.reveal) window.api.reveal(t.dataset.reveal);
-    else if (t.hasAttribute('data-foldkeep')) folderDecision('keep');
-    else if (t.hasAttribute('data-folddel')) folderDecision('delete');
-    else if (t.hasAttribute('data-verify') && f) {
+    else if (t.id === 'undo') undoLast();
+    else if ('open' in d) f && window.api.open(f.path);
+    else if (d.reveal) window.api.reveal(d.reveal);
+    else if ('foldkeep' in d) {
+      const folder = root.querySelector('[data-folderpick]').value;
+      decideFolder(folder, 'keep', `♥ Folder · ${basename(folder)}`);
+    } else if ('folddel' in d) trashFolder(root.querySelector('[data-folderpick]').value);
+    else if ('verify' in d && f) {
       const out = root.querySelector('[data-verifyres]');
       out.textContent = 'Reading full files…';
       const res = await window.api.verifyDupes([f.path, ...dupesOf(f)]);
-      const same = res.matching.includes(f.path);
-      out.innerHTML = same
-        ? `✔ Byte-for-byte identical to ${res.matching.length - 1} other cop${res.matching.length > 2 ? 'ies' : 'y'}.`
-        : '✖ Not identical, these only look alike. Review each one.';
+      out.textContent = res.matching.includes(f.path)
+        ? `✔ Identical to ${plural(res.matching.length - 1, 'other copy')}.`
+        : '✖ Not identical, they only look alike.';
     }
   });
-  root.addEventListener('change', (e) => {
-    if (e.target.id === 'incSkip') {
-      includeSkipped = e.target.checked;
-      rebuild();
-      layout();
-    }
-  });
-
-  function doUndo() {
-    const step = undo();
-    if (step) toast('Undid: ' + step.label);
-  }
 
   function onKey(e) {
     if (modalOpen() || e.target.matches('input, select, textarea')) return;
     const k = e.key;
-    if (k === 'ArrowRight' || k === 'd') e.shiftKey ? folderDecision('keep', deck[0]?.dir) : decide('keep');
-    else if (k === 'ArrowLeft' || k === 'a') e.shiftKey ? folderDecision('delete', deck[0]?.dir) : decide('delete');
+    if (k === 'ArrowRight' || k === 'd') decide('keep');
+    else if (k === 'ArrowLeft' || k === 'a') decide('delete');
     else if (k === 'ArrowDown' || k === 's') decide('skip');
-    else if (k === 'z' || k === 'Z' || k === 'Backspace') doUndo();
+    else if (k === 'z' || k === 'Z' || k === 'Backspace') undoLast();
     else if (k === 'o' && deck[0]) window.api.open(deck[0].path);
     else if (k === 'e' && deck[0]) window.api.reveal(deck[0].path);
     else return;
@@ -321,8 +299,10 @@ export function render(root, { go }) {
   }
   document.addEventListener('keydown', onKey);
 
-  const unsub = onChange(() => {
+  const unsub = onChange((reason) => {
     if (selfChange || !root.isConnected) return;
+    // a background trash finishing shouldn't reset the card you're looking at
+    if (reason === 'trash') return refreshCount();
     rebuild();
     layout();
   });

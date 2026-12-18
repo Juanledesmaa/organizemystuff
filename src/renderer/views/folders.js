@@ -3,9 +3,11 @@ import {
   fmtBytes, fmtNum, esc, plural, CATEGORY_ICON,
 } from '../state.js';
 import { toast } from '../ui.js';
+import { trashFolder, trashFiles, undoLast } from '../trash.js';
 
 let cwd = null; // null = list of scan roots
 let checklist = null;
+let checklistOpen = true;
 
 export function render(root, { go }) {
   if (cwd && !S.scan.folders[cwd]) cwd = null;
@@ -28,7 +30,7 @@ export function render(root, { go }) {
       <div><b>${fmtBytes(n.size)}</b><div class="muted small">${plural(n.count, 'file')}</div></div>
       <div class="row" style="gap:4px;justify-content:flex-end">
         <button class="btn sm keep" data-fk="${esc(p)}" title="Keep the whole folder">Keep</button>
-        <button class="btn sm delete" data-fd="${esc(p)}" title="Delete the whole folder">Delete</button>
+        <button class="btn sm delete" data-fd="${esc(p)}" title="Move the whole folder to the Recycle Bin">🗑</button>
         ${own ? `<button class="btn sm ghost" data-fc="${esc(p)}" title="Clear folder decision">✕</button>` : ''}
         <button class="btn sm ghost" data-swipe="${esc(p)}" title="Swipe files in this folder">👆</button>
         <button class="btn sm ghost" data-reveal="${esc(p)}" title="Show in Explorer">📂</button>
@@ -44,7 +46,7 @@ export function render(root, { go }) {
       <div><b>${fmtBytes(f.size)}</b></div>
       <div class="row" style="gap:4px;justify-content:flex-end">
         <button class="btn sm keep" data-k="${esc(f.path)}">Keep</button>
-        <button class="btn sm delete" data-d="${esc(f.path)}">Delete</button>
+        <button class="btn sm delete" data-d="${esc(f.path)}" title="Move to Recycle Bin">🗑</button>
         <button class="btn sm ghost" data-reveal="${esc(f.path)}">📂</button>
       </div></div>`;
   }
@@ -53,6 +55,7 @@ export function render(root, { go }) {
     if (!checklist) return '<span class="muted small">Loading…</span>';
     const lookup = (p) => S.folderLower.get(p.toLowerCase());
     return checklist
+      .filter((c) => c.exists)
       .map((c) => {
         const key = lookup(c.path);
         const size = key ? S.scan.folders[key].size : null;
@@ -90,11 +93,10 @@ export function render(root, { go }) {
           </div>
         </div>
         <div>
-          <div class="panel">
-            <h2>Don't forget</h2>
-            <p class="muted small" style="margin-top:-4px">Places people often forget to back up before formatting.</p>
-            ${checklistHtml()}
-          </div>
+          <details class="panel" ${checklistOpen ? 'open' : ''} id="dontforget">
+            <summary><b>Don't forget</b> <span class="muted small">· easy-to-miss things to back up</span></summary>
+            <div style="margin-top:10px">${checklistHtml()}</div>
+          </details>
         </div>
       </div>`;
   }
@@ -110,20 +112,26 @@ export function render(root, { go }) {
     } else if (d.fk) {
       decideFolder(d.fk, S.folderDecisions[d.fk] === 'keep' ? null : 'keep', `♥ Keep folder · ${basename(d.fk)}`);
     } else if (d.fd) {
-      decideFolder(d.fd, S.folderDecisions[d.fd] === 'delete' ? null : 'delete', `✕ Delete folder · ${basename(d.fd)}`);
-      toast(`Everything in “${basename(d.fd)}” is marked for deletion`, { label: 'Undo', fn: () => undo() });
+      trashFolder(d.fd);
     } else if (d.fc) decideFolder(d.fc, null, `Cleared folder · ${basename(d.fc)}`);
     else if (d.ck) {
       decideFolder(d.ck, 'keep', `♥ Keep folder · ${basename(d.ck)}`);
       toast(`Keeping “${basename(d.ck)}”`);
     } else if (d.k) decideFiles([d.k], 'keep', `♥ Keep · ${basename(d.k)}`);
-    else if (d.d) decideFiles([d.d], 'delete', `✕ Delete · ${basename(d.d)}`);
+    else if (d.d) {
+      trashFiles([d.d], `🗑 ${basename(d.d)}`);
+      toast(`Moving “${basename(d.d)}” to the Recycle Bin`, { label: 'Undo', fn: () => undoLast() });
+    }
     else if (d.reveal) window.api.reveal(d.reveal);
     else if (d.swipe) {
       Object.assign(S.filter, { folder: d.swipe, category: 'all', tag: 'all', q: '', suggestion: 'all' });
       go('swipe');
     }
   });
+
+  root.addEventListener('toggle', (e) => {
+    if (e.target.id === 'dontforget') checklistOpen = e.target.open;
+  }, true);
 
   const unsub = onChange(() => root.isConnected && draw());
   draw();

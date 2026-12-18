@@ -7,7 +7,8 @@ export const S = {
   minSize: 1024 * 1024,
   includeSystem: false,
   decisions: {}, // file path -> 'keep' | 'delete' | 'skip'
-  folderDecisions: {}, // folder path -> 'keep' | 'delete'
+  folderDecisions: {}, // folder path -> 'keep' | 'delete' ('delete' only while waiting to be trashed)
+  trashed: { bytes: 0, count: 0, log: [] }, // what went to the Recycle Bin
   filter: { q: '', category: 'all', tag: 'all', decision: 'undecided', suggestion: 'all', folder: null, minSize: 0 },
   sort: { key: 'size', dir: -1 },
   undo: [],
@@ -143,6 +144,7 @@ export function persist() {
       includeSystem: S.includeSystem,
       decisions: S.decisions,
       folderDecisions: S.folderDecisions,
+      trashed: S.trashed,
     });
   }, 300);
 }
@@ -156,26 +158,67 @@ function apply(map, path, value) {
 export function decideFiles(paths, value, label) {
   const changes = paths.map((p) => ({ kind: 'file', path: p, prev: S.decisions[p] ?? null }));
   paths.forEach((p) => apply(S.decisions, p, value));
-  S.undo.push({ label, changes });
+  const step = { label, changes };
+  S.undo.push(step);
   if (S.undo.length > 500) S.undo.shift();
   persist();
   emit('decision');
+  return step;
 }
 
 /** Set different values on many files as one undo step. entries: [[path, value], ...] */
 export function decideMany(entries, label) {
   const changes = entries.map(([p]) => ({ kind: 'file', path: p, prev: S.decisions[p] ?? null }));
   entries.forEach(([p, v]) => apply(S.decisions, p, v));
-  S.undo.push({ label, changes });
+  const step = { label, changes };
+  S.undo.push(step);
   persist();
   emit('decision');
+  return step;
 }
 
 export function decideFolder(path, value, label) {
-  S.undo.push({ label, changes: [{ kind: 'folder', path, prev: S.folderDecisions[path] ?? null }] });
+  const step = { label, changes: [{ kind: 'folder', path, prev: S.folderDecisions[path] ?? null }] };
+  S.undo.push(step);
   apply(S.folderDecisions, path, value);
   persist();
   emit('decision');
+  return step;
+}
+
+/** Drop items that were moved to the Recycle Bin from the scan and from decisions. */
+export function removePaths(paths) {
+  if (!S.scan || !paths.length) return;
+  const gone = new Set(paths);
+  let bytes = 0;
+  let count = 0;
+  for (const p of paths) {
+    const node = S.scan.folders[p];
+    const size = node ? node.size : S.byPath.get(p)?.size || 0;
+    const n = node ? node.count : 1;
+    bytes += size;
+    count += n;
+    if (node) for (const k of Object.keys(S.scan.folders)) if (isUnder(k, p)) delete S.scan.folders[k];
+    for (const a of ancestors(p)) {
+      const f = S.scan.folders[a];
+      if (f) {
+        f.size -= size;
+        f.count -= n;
+      }
+    }
+    S.trashed.log.push({ path: p, size, at: Date.now() });
+  }
+  if (S.trashed.log.length > 5000) S.trashed.log.splice(0, S.trashed.log.length - 5000);
+  S.trashed.bytes += bytes;
+  S.trashed.count += count;
+  const under = (x) => gone.has(x) || ancestors(x).some((a) => gone.has(a));
+  S.scan.files = S.scan.files.filter((f) => !under(f.path));
+  for (const n of Object.values(S.scan.folders)) n.children = n.children.filter((c) => S.scan.folders[c]);
+  for (const k of Object.keys(S.decisions)) if (under(k)) delete S.decisions[k];
+  for (const k of Object.keys(S.folderDecisions)) if (under(k)) delete S.folderDecisions[k];
+  setScan(S.scan);
+  persist();
+  emit('trash');
 }
 
 export function undo() {
@@ -216,11 +259,6 @@ export function sorted(list, sort = S.sort) {
 }
 
 // ---------- totals & plans ----------
-function topmost(paths) {
-  const set = new Set(paths);
-  return paths.filter((p) => !ancestors(p).some((a) => set.has(a)));
-}
-
 /** Folders marked `value` that don't inherit the same value from an ancestor. */
 function topFolders(value) {
   return Object.entries(S.folderDecisions)
@@ -274,26 +312,6 @@ export function backupPlan() {
   return { files, folders, exclude, totalBytes };
 }
 
-/** What to send to the Recycle Bin, plus folders skipped because they contain kept items. */
-export function trashPlan() {
-  const keptFiles = Object.entries(S.decisions).filter(([, v]) => v === 'keep').map(([p]) => p);
-  const keptFolders = Object.entries(S.folderDecisions).filter(([, v]) => v === 'keep').map(([p]) => p);
-  const conflicts = [];
-  const okFolders = [];
-  for (const [p, v] of Object.entries(S.folderDecisions)) {
-    if (v !== 'delete') continue;
-    const hasKept = keptFiles.some((k) => isUnder(k, p)) || keptFolders.some((k) => isUnder(k, p));
-    (hasKept ? conflicts : okFolders).push(p);
-  }
-  const files = Object.entries(S.decisions)
-    .filter(([p, v]) => v === 'delete' && S.byPath.has(p) && !okFolders.some((f) => isUnder(p, f)))
-    .map(([p]) => p);
-  const top = topmost(okFolders);
-  const items = [...top, ...files];
-  const bytes = top.reduce((s, p) => s + folderSize(p), 0) + files.reduce((s, p) => s + S.byPath.get(p).size, 0);
-  return { items, bytes, conflicts: topmost(conflicts) };
-}
-
 function inheritedFolder(path) {
   for (const a of ancestors(path)) if (S.folderDecisions[a]) return S.folderDecisions[a];
   return null;
@@ -304,7 +322,7 @@ export const CATEGORIES = ['video', 'image', 'audio', 'document', 'archive', 'in
 export const CATEGORY_ICON = { video: '🎬', image: '🖼️', audio: '🎵', document: '📄', archive: '🗜️', installer: '💿', code: '💻', data: '🗄️', system: '⚙️', other: '📦' };
 export const TAGS = {
   duplicate: { label: 'Duplicate', cls: 'warn' },
-  safe: { label: 'Safe to delete', cls: 'bad' },
+  safe: { label: 'Junk / temp', cls: 'bad' },
   reinstallable: { label: 'Re-downloadable', cls: 'bad' },
   personal: { label: 'Personal', cls: 'good' },
   critical: { label: 'Critical', cls: 'crit' },
