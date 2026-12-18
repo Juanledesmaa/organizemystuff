@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: media:; media-src media:"
+    />
+    <title>Organize My Stuff</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="brand">🗂️ <span>Organize<br />My Stuff</span></div>
+      <nav>
+        <button data-view="scan"><span class="ico">🔍</span>Scan</button>
+        <button data-view="swipe"><span class="ico">👆</span>Swipe</button>
+        <button data-view="browse"><span class="ico">📋</span>Browse</button>
+        <button data-view="folders"><span class="ico">📁</span>Folders</button>
+        <button data-view="review"><span class="ico">✅</span>Review</button>
+      </nav>
+      <div class="totals" id="totals"></div>
+    </aside>
+    <main id="view"></main>
+    <div id="modal" class="modal hidden"></div>
+    <div id="toasts"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

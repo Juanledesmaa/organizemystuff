@@ -1,0 +1,22 @@
+{
+  "name": "organize-my-stuff",
+  "productName": "Organize My Stuff",
+  "version": "0.1.0",
+  "description": "Swipe through your biggest files and decide what to keep before formatting.",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable",
+    "dist:installer": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.organizemystuff.app",
+    "files": ["src/**/*", "package.json"],
+    "win": { "target": ["portable"] }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}
